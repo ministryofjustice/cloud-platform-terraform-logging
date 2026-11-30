@@ -207,7 +207,19 @@ config:
         DB                                ipamd.db
         DB.locking                        true
         Storage.type                      filesystem
-        Storage.pause_on_chunks_overlimit True          
+        Storage.pause_on_chunks_overlimit True
+
+    # Envoy Gateway application proxy logs input configuration
+    [INPUT]
+        Name              tail
+        Tag               kube.*
+        Path              /var/log/containers/default-envoy-proxy*_envoy-gateway-system_*.log
+        Exclude_Path      *.gz,*.tmp
+        Parser            cri
+        DB                /var/log/flb_eg_envoy.db
+        Refresh_Interval  10
+        Mem_Buf_Limit     50MB
+        Skip_Long_Lines   On   
 
   filters: |
     [FILTER]
@@ -251,6 +263,38 @@ config:
         Merge_Log                         On
         Merge_Log_Key                     log_processed
         Buffer_Size                       1MB
+    
+    # Envoy Gateway logs filter configuration
+    # Enrich with Kubernetes pod/namespace/label metadata first
+    [FILTER]
+        Name                kubernetes
+        Match               kube.*
+        Merge_Log           Off
+        Keep_Log            On
+        K8S-Logging.Parser  Off
+
+    # Route Coraza Wasm WAF alerts to a dedicated tag
+    [FILTER]
+        Name          rewrite_tag
+        Match         kube.*
+        Rule          $log (Coraza:|coraza-proxy-wasm|\[id ") coraza.waf false
+        Emitter_Name  re_emitted_coraza
+
+    # Parse Coraza WAF log lines into structured fields (rule_id, rule_msg, etc.)
+    [FILTER]
+        Name          parser
+        Match         coraza.waf
+        Key_Name      log
+        Parser        coraza-wasm
+        Reserve_Data  On
+
+    # Parse remaining Envoy JSON access logs
+    [FILTER]
+        Name          parser
+        Match         kube.*
+        Key_Name      log
+        Parser        envoy-json
+        Reserve_Data  On
 
   outputs: |
     [OUTPUT]
@@ -345,7 +389,48 @@ config:
         store_dir_limit_size              1G
         s3_key_format                     /logs/%Y/%m/%d/%H/%M/%S-$UUID
         use_put_object                    true
-        Retry_Limit                       False            
+        Retry_Limit                       False
+
+    # Custom parsers for Envoy and Coraza WAF logs
+    [OUTPUT]
+        Name                              opensearch
+        Alias                             envoy_gateway_es
+        Match                             kube.*
+        Host                              ${opensearch_app_host}
+        Port                              443
+        Type                              _doc
+        Time_Key                          @timestamp
+        Current_Time_Index                On
+        Logstash_Prefix                   test_envoy_gateway_cluster
+        tls                               On
+        Logstash_Format                   On
+        Replace_Dots                      On
+        Generate_ID                       On
+        Retry_Limit                       False
+        AWS_AUTH                          On
+        AWS_REGION                        eu-west-2
+        Suppress_Type_Name                On
+        Buffer_Size                       False
+
+    [OUTPUT]
+        Name                              opensearch
+        Alias                             coraza_waf_os
+        Match                             coraza.waf
+        Host                              ${opensearch_app_host}
+        Port                              443
+        Type                              _doc
+        Time_Key                          @timestamp
+        Current_Time_Index                On
+        Logstash_Prefix                   test_envoy_coraza_cluster
+        tls                               On
+        Logstash_Format                   On
+        Replace_Dots                      On
+        Generate_ID                       On
+        Retry_Limit                       False
+        AWS_AUTH                          On
+        AWS_REGION                        eu-west-2
+        Suppress_Type_Name                On
+        Buffer_Size                       False
 
   ## https://docs.fluentbit.io/manual/pipeline/parsers
   customParsers: |
@@ -363,5 +448,18 @@ config:
         Regex ^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]*) (?<log>.*)$
         Time_Key    time
         Time_Format %Y-%m-%dT%H:%M:%S.%L%z
+    
+    # Envoy JSON Parser
+    [PARSER]
+        Name        envoy-json
+        Format      json
+        Time_Key    start_time
+        Time_Format %Y-%m-%dT%H:%M:%S.%LZ
+
+    [PARSER]
+        Name        coraza-wasm
+        Format      regex
+        Regex       ^\[(?<timestamp>[^\]]+)\]\[(?<thread>\d+)\]\[(?<level>\w+)\]\[wasm\]\s+wasm log[^:]*:\s+(?<coraza_msg>.*\[id "(?<rule_id>[^"]+)"\].*\[msg "(?<rule_msg>[^"]+)"\].*)$
+
 
 priorityClassName: system-cluster-critical
