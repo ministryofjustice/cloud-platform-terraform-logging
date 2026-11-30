@@ -25,13 +25,6 @@ tolerations:
     value: "true"
     effect: "NoSchedule"
 
-# Used to tag host log files (e.g. aws-routed-eni) with the node they came from
-env:
-  - name: NODE_NAME
-    valueFrom:
-      fieldRef:
-        fieldPath: spec.nodeName
-
 securityContext:
   capabilities:
     drop:
@@ -216,30 +209,7 @@ config:
         Storage.type                      filesystem
         Storage.pause_on_chunks_overlimit True          
 
-    # Parsed AWS VPC CNI logs (ipamd and CNI plugin), shipped alongside the raw ipamd input above.
-    # plugin.log records each pod network add/delete with K8S_POD_NAMESPACE, K8S_POD_NAME and the IP assigned.
-    [INPUT]
-        Name                              tail
-        Alias                             aws_routed_eni
-        Tag                               aws-routed-eni.*
-        Path                              /var/log/aws-routed-eni/ipamd.log,/var/log/aws-routed-eni/plugin.log
-        Path_Key                          log_file
-        Parser                            aws-cni-json
-        Refresh_Interval                  5
-        Buffer_Max_Size                   5MB
-        Buffer_Chunk_Size                 1M
-        DB                                aws-routed-eni.db
-        DB.locking                        true
-        Storage.type                      filesystem
-        Storage.pause_on_chunks_overlimit True
-
   filters: |
-    [FILTER]
-        Name                              record_modifier
-        Alias                             aws_routed_eni_node_name
-        Match                             aws-routed-eni.*
-        Record                            node_name $${NODE_NAME}
-
     [FILTER]
         Name                              kubernetes
         Alias                             user_app_data
@@ -364,26 +334,6 @@ config:
         Buffer_Size                       False
 
     [OUTPUT]
-        Name                              opensearch
-        Alias                             aws_routed_eni_os
-        Match                             aws-routed-eni.*
-        Host                              ${opensearch_app_host}
-        Port                              443
-        Type                              _doc
-        Time_Key                          @timestamp
-        Current_Time_Index                On
-        Logstash_Prefix                   ${cluster}_aws_routed_eni
-        tls                               On
-        Logstash_Format                   On
-        Replace_Dots                      On
-        Generate_ID                       On
-        Retry_Limit                       False
-        AWS_AUTH                          On
-        AWS_REGION                        eu-west-2
-        Suppress_Type_Name                On
-        Buffer_Size                       False
-
-    [OUTPUT]
         Name                              s3
         Alias                             user_app_data_s3
         Match                             kubernetes.*
@@ -404,13 +354,6 @@ config:
         Format       json
         Time_Key     time
         Time_Format %Y-%m-%dT%H:%M:%S.%L%z
-        Time_Keep    On
-    # AWS VPC CNI (ipamd and CNI plugin) host log files are JSON lines
-    [PARSER]
-        Name         aws-cni-json
-        Format       json
-        Time_Key     ts
-        Time_Format  %Y-%m-%dT%H:%M:%S.%L%z
         Time_Keep    On
     # CRI-containerd Parser
     [PARSER]

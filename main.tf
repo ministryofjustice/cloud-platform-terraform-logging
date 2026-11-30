@@ -50,6 +50,25 @@ resource "helm_release" "fluent_bit" {
   depends_on = [kubernetes_service_account.this]
 }
 
+# Separate release for the AWS VPC CNI host logs, so it never restarts or shares buffers with the main fluent-bit
+resource "helm_release" "fluent_bit_aws_routed_eni" {
+  count = var.enable_fluent_bit ? 1 : 0
+
+  name       = "fluent-bit-aws-routed-eni"
+  chart      = "fluent-bit"
+  repository = "https://fluent.github.io/helm-charts"
+  namespace  = kubernetes_namespace.logging.id
+  version    = "0.54.0"
+  timeout    = 1500
+
+  values = [templatefile("${path.module}/templates/fluent-bit-aws-routed-eni.yaml.tpl", {
+    opensearch_app_host = var.opensearch_app_host
+    cluster             = terraform.workspace
+  })]
+
+  depends_on = [kubernetes_service_account.this]
+}
+
 
 ####################
 # Network Policies #
@@ -106,7 +125,8 @@ resource "kubernetes_resource_quota" "namespace_quota" {
   }
   spec {
     hard = {
-      pods = 170
+      # Two fluent-bit DaemonSets (main + aws-routed-eni) run a pod per node
+      pods = 340
     }
   }
 }
