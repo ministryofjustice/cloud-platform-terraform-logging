@@ -1,6 +1,7 @@
-## Separate fluent-bit release for the AWS VPC CNI host logs (ipamd and CNI plugin).
+## Separate fluent-bit release for the AWS VPC CNI plugin host log.
 ## Runs alongside the main fluent-bit release so that changes here never restart,
 ## reconfigure or share buffers with the existing log pipelines.
+## It is deliberately low-priority and tightly capped so it can't compete with them for node or OpenSearch resources.
 image:
   repository: fluent/fluent-bit
   tag: 4.2.0
@@ -67,16 +68,18 @@ config:
         HTTP_Listen                       0.0.0.0
         HTTP_Port                         2020
         Storage.path                      /var/log/flb-storage-aws-routed-eni/
-        Storage.max_chunks_up             64
-        Storage.backlog.mem_limit         128MB
+        Storage.max_chunks_up             16
+        Storage.backlog.mem_limit         32MB
 
   # plugin.log records each pod network add/delete with K8S_POD_NAMESPACE, K8S_POD_NAME and the IP assigned.
+  # It's low volume (one entry per pod add/delete). ipamd.log is left to the main release's ipamd input to avoid
+  # doubling its (DEBUG-level) indexing load on OpenSearch.
   inputs: |
     [INPUT]
         Name                              tail
         Alias                             aws_routed_eni
         Tag                               aws-routed-eni.*
-        Path                              /var/log/aws-routed-eni/ipamd.log,/var/log/aws-routed-eni/plugin.log
+        Path                              /var/log/aws-routed-eni/plugin.log
         Path_Key                          log_file
         Parser                            aws-cni-json
         Refresh_Interval                  5
@@ -115,10 +118,10 @@ config:
         AWS_REGION                        eu-west-2
         Suppress_Type_Name                On
         Buffer_Size                       False
-        Storage.total_limit_size          1G
+        Storage.total_limit_size          256M
 
   ## https://docs.fluentbit.io/manual/pipeline/parsers
-  # AWS VPC CNI (ipamd and CNI plugin) host log files are JSON lines
+  # AWS VPC CNI host log files are JSON lines
   customParsers: |
     [PARSER]
         Name         aws-cni-json
@@ -127,4 +130,5 @@ config:
         Time_Format  %Y-%m-%dT%H:%M:%S.%L%z
         Time_Keep    On
 
-priorityClassName: system-cluster-critical
+# No priorityClassName: unlike the main release (system-cluster-critical), this must never preempt
+# workloads to get scheduled, and is evicted ahead of them under node pressure.
