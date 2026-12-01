@@ -113,7 +113,7 @@ config:
         Alias                             user_app_data
         Tag                               kubernetes.*
         Path                              /var/log/containers/*.log
-        Exclude_Path                      *nginx-ingress*.log,eventrouter-*.log
+        Exclude_Path                      *nginx-ingress*.log,eventrouter-*.log,*envoy*.log
         Parser                            cri-containerd
         Multiline.parser                  docker, cri
         Refresh_Interval                  5
@@ -277,7 +277,7 @@ config:
     [FILTER]
         Name          rewrite_tag
         Match         kube.*
-        Rule          $log (Coraza:|coraza-proxy-wasm|\[id ") coraza.waf false
+        Rule          $log (Coraza:|coraza-proxy-wasm|\[id\s") coraza.waf false
         Emitter_Name  re_emitted_coraza
 
     # Parse Coraza WAF log lines into structured fields (rule_id, rule_msg, etc.)
