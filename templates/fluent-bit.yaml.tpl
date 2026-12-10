@@ -493,12 +493,12 @@ config:
         Name                              opensearch
         Alias                             envoy_gateway_es
         Match                             kube.*
-        Host                              search-cp-live-2-app-logs-kgpba5xvcnfdztxbsawk7qjy34.eu-west-2.es.amazonaws.com
+        Host                              ${opensearch_app_host}
         Port                              443
         Type                              _doc
         Time_Key                          @timestamp
         Current_Time_Index                On
-        Logstash_Prefix                   test_envoy_gateway_cluster
+        Logstash_Prefix                   ${cluster}_envoy_gateway
         tls                               On
         Logstash_Format                   On
         Replace_Dots                      On
