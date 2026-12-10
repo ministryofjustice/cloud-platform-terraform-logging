@@ -1,9 +1,9 @@
 image:
   repository: fluent/fluent-bit
-  ## Temporarily overriding default tag as latest helm chart release is yet to have the latest fluent-bit as the default
-  ## Remove tag in next helm bump to revert tag management back to helm default
+  # Override until the next Helm chart bump includes this Fluent Bit version.
   tag: 4.2.0
   pullPolicy: Always
+
 serviceMonitor:
   enabled: true
   interval: 10s
@@ -65,32 +65,135 @@ luaScripts:
         return 0, timestamp, record
       end
     end
-  
-  # Filter to remove external-dns warnings about disallowed rune U+002A. It can be removed after we have upgraded to external-dns v0.19.0 or later.
+
+  # Remove this filter after upgrading external-dns to v0.19.0 or later.
   # https://github.com/kubernetes-sigs/external-dns/issues/5581
   cb_filter_external_dns_warnings.lua: |
     function cb_filter_external_dns_warnings(tag, timestamp, record)
-        if record["kubernetes"] == nil then
-            return 1, timestamp, record
-        end
-
-        if record["kubernetes"]["container_name"] ~= "external-dns" then
-            return 1, timestamp, record
-        end
-
-        local log = record["log"]
-        if log == nil then
-            return 1, timestamp, record
-        end
-
-        if string.find(log, "disallowed rune", 1, true) then
-            return -1, timestamp, record
-        end
-
+      if record["kubernetes"] == nil then
         return 1, timestamp, record
+      end
+
+      if record["kubernetes"]["container_name"] ~= "external-dns" then
+        return 1, timestamp, record
+      end
+
+      local log = record["log"]
+      if log == nil then
+        return 1, timestamp, record
+      end
+
+      if string.find(log, "disallowed rune", 1, true) then
+        return -1, timestamp, record
+      end
+
+      return 1, timestamp, record
     end
 
-## https://docs.fluentbit.io/manual/administration/configuring-fluent-bit/configuration-file
+  cb_extract_envoy_team_values.lua: |
+    -- Best-effort join: only alerts processed before the access record can be attached.
+    -- Never emit standalone alerts: they lack application team access controls.
+    local request_cache = {}
+    local cached_requests = 0
+    local cached_bytes = 0
+    local next_cleanup = 0
+    local cache_ttl = 60
+    local max_requests = 1024
+    local max_bytes = 4 * 1024 * 1024
+    local max_messages = 64
+
+    local function remove_cached_request(key)
+      cached_bytes = cached_bytes - request_cache[key].bytes
+      cached_requests = cached_requests - 1
+      request_cache[key] = nil
+    end
+
+    function cb_extract_envoy_team_values(tag, timestamp, record)
+      local now = os.time()
+      if now >= next_cleanup then
+        local expired = 0
+        for key, entry in pairs(request_cache) do
+          if now - entry.created_at >= cache_ttl then
+            remove_cached_request(key)
+            expired = expired + 1
+          end
+        end
+        if expired > 0 then
+          print("[warn] Coraza join: expired " .. expired .. " unmatched requests; WAF details were not attached")
+        end
+        next_cleanup = now + 1
+      end
+
+      -- 1. Check if this is a Coraza JSON line (has "caller" containing "coraza" or "msg" with [id "...)
+      local is_coraza = (type(record["caller"]) == "string" and string.find(record["caller"], "coraza", 1, true) ~= nil)
+                     or (type(record["msg"]) == "string" and string.find(record["msg"], '[id "', 1, true) ~= nil)
+
+      if is_coraza then
+        -- Cache messages for access logs; do not index unscoped Coraza records.
+        if type(record["msg"]) == "string" then
+          local request_id = string.match(record["msg"], '%[unique_id%s+"([^"]+)"%]')
+          if request_id then
+            -- The input tag scopes IDs to the proxy container log.
+            local key = tag .. "\0" .. request_id
+            local entry = request_cache[key]
+            local message_bytes = #record["msg"]
+            if cached_bytes + message_bytes > max_bytes
+               or (entry == nil and cached_requests >= max_requests)
+               or (entry ~= nil and #entry.messages >= max_messages) then
+              print("[warn] Coraza join: cache limit reached; WAF details were not attached")
+            else
+              if entry == nil then
+                entry = {created_at = now, messages = {}, bytes = 0}
+                request_cache[key] = entry
+                cached_requests = cached_requests + 1
+              end
+              table.insert(entry.messages, record["msg"])
+              entry.bytes = entry.bytes + message_bytes
+              cached_bytes = cached_bytes + message_bytes
+            end
+          else
+            print("[warn] Coraza join: alert missing unique_id; WAF details were not attached")
+          end
+        end
+        return -1, timestamp, record
+      elseif record["method"] == nil and record["response_code"] == nil then
+        -- Drop other unparsed plain-text noise (e.g. Envoy C++ startup banners)
+        return -1, timestamp, record
+      else
+        local request_id = record["x-request-id"]
+        if type(request_id) == "string" and request_id ~= "" then
+          local key = tag .. "\0" .. request_id
+          local entry = request_cache[key]
+          if entry then
+            record["coraza_raw_message"] = entry.messages
+            remove_cached_request(key)
+          end
+        end
+      end
+
+      -- 2. Clean up null/empty waf metadata on normal access logs
+      if type(record["waf"]) ~= "table" then
+        record["waf"] = nil
+      end
+
+      -- 3. Populate github_teams array (or fallback) for OpenSearch team filtering
+      local raw_team = record["github_team"]
+      if type(raw_team) ~= "string" or raw_team == "" then
+        record["github_teams"] = "all-org-members"
+        return 1, timestamp, record
+      end
+
+      local teams = {}
+      for t in string.gmatch(raw_team, "[^_]+") do
+        table.insert(teams, t)
+      end
+
+      record["github_teams"] = (#teams > 0) and teams or "all-org-members"
+      return 1, timestamp, record
+    end
+
+
+# https://docs.fluentbit.io/manual/administration/configuring-fluent-bit/configuration-file
 config:
   service: |
     [SERVICE]
@@ -104,8 +207,9 @@ config:
         HTTP_Listen                       0.0.0.0
         HTTP_Port                         2020
         Storage.path                      /var/log/flb-storage/
-        Storage.max_chunks_up             256 # maximum number of Chunks that can be up in memory. This helps to control memory usage.
-        Storage.backlog.mem_limit         2GB # maximum value of memory to use when processing data chunks that were not delivered and are still in the storage layer
+        # Limit in-memory chunks and memory used to process undelivered backlog.
+        Storage.max_chunks_up             256
+        Storage.backlog.mem_limit         2GB
 
   inputs: |
     [INPUT]
@@ -113,19 +217,20 @@ config:
         Alias                             user_app_data
         Tag                               kubernetes.*
         Path                              /var/log/containers/*.log
-        Exclude_Path                      *nginx-ingress*.log,eventrouter-*.log
+        Exclude_Path                      *nginx-ingress*.log,eventrouter-*.log,*envoy*.log
         Parser                            cri-containerd
         Multiline.parser                  docker, cri
         Refresh_Interval                  5
         Skip_Long_Lines                   On
-        Buffer_Max_Size                   2MB # limit of the buffer size per monitored file. When a buffer needs to be increased (e.g: very long lines), this value is used to restrict how much the memory buffer can grow. If reading a file exceeds this limit, the file is removed from the monitored file list.
+        # Stop monitoring a file if a line exceeds this per-file buffer limit.
+        Buffer_Max_Size                   2MB
         Buffer_Chunk_Size                 2MB
         Offset_Key                        pause_position_kubernetes
         DB                                kubernetes.db
         DB.locking                        true
-        ## https://docs.fluentbit.io/manual/administration/buffering-and-storage#filesystem-buffering-to-the-rescue
+        # https://docs.fluentbit.io/manual/administration/buffering-and-storage#filesystem-buffering-to-the-rescue
         Storage.type                      filesystem
-        ## https://docs.fluentbit.io/manual/administration/backpressure#storage.max_chunks_up
+        # https://docs.fluentbit.io/manual/administration/backpressure#storage.max_chunks_up
         Storage.pause_on_chunks_overlimit Off
         Threaded                          True
 
@@ -172,9 +277,8 @@ config:
         Alias                             eventrouter
         Tag                               eventrouter.*
         DB                                eventrouter.db
-        # ask k8s API for updates every x seconds
+        # Poll interval in seconds and maximum events per API request.
         interval_sec                      60
-        # fetch at most x items per requests (pagination)
         kube_request_limit                250
         Storage.type                      filesystem
         Storage.pause_on_chunks_overlimit True
@@ -207,7 +311,19 @@ config:
         DB                                ipamd.db
         DB.locking                        true
         Storage.type                      filesystem
-        Storage.pause_on_chunks_overlimit True          
+        Storage.pause_on_chunks_overlimit True
+
+    # Collect both Envoy access logs and Coraza WAF alerts.
+    [INPUT]
+        Name                              tail
+        Tag                               kube.*
+        Path                              /var/log/containers/default-envoy-proxy*_envoy-gateway-system_*.log
+        Exclude_Path                      *.gz,*.tmp
+        Parser                            cri-containerd
+        DB                                /var/log/flb_eg_envoy.db
+        Refresh_Interval                  10
+        Mem_Buf_Limit                     50MB
+        Skip_Long_Lines                   On
 
   filters: |
     [FILTER]
@@ -251,6 +367,31 @@ config:
         Merge_Log                         On
         Merge_Log_Key                     log_processed
         Buffer_Size                       1MB
+
+    # Enrich Envoy logs with Kubernetes pod metadata
+    [FILTER]
+        Name                              kubernetes
+        Match                             kube.*
+        Merge_Log                         Off
+        Keep_Log                          On
+        K8S-Logging.Parser                Off
+
+    # Parse both Envoy JSON access logs and Coraza JSON logs
+    [FILTER]
+        Name                              parser
+        Match                             kube.*
+        Key_Name                          log
+        Parser                            envoy-json
+        Reserve_Data                      On
+
+    # Attach github_teams and Coraza message fields and drop non-JSON noise
+    [FILTER]
+        Name                              lua
+        Alias                             envoy_gateway_team_values
+        Match                             kube.*
+        script                            /fluent-bit/scripts/cb_extract_envoy_team_values.lua
+        call                              cb_extract_envoy_team_values
+
 
   outputs: |
     [OUTPUT]
@@ -345,23 +486,51 @@ config:
         store_dir_limit_size              1G
         s3_key_format                     /logs/%Y/%m/%d/%H/%M/%S-$UUID
         use_put_object                    true
-        Retry_Limit                       False            
+        Retry_Limit                       False
 
-  ## https://docs.fluentbit.io/manual/pipeline/parsers
+    # Envoy access logs retain the kube.* tag.
+    [OUTPUT]
+        Name                              opensearch
+        Alias                             envoy_gateway_es
+        Match                             kube.*
+        Host                              search-cp-live-2-app-logs-kgpba5xvcnfdztxbsawk7qjy34.eu-west-2.es.amazonaws.com
+        Port                              443
+        Type                              _doc
+        Time_Key                          @timestamp
+        Current_Time_Index                On
+        Logstash_Prefix                   test_envoy_gateway_cluster
+        tls                               On
+        Logstash_Format                   On
+        Replace_Dots                      On
+        Generate_ID                       On
+        Retry_Limit                       False
+        AWS_AUTH                          On
+        AWS_REGION                        eu-west-2
+        Suppress_Type_Name                On
+        Buffer_Size                       False
+
+  # https://docs.fluentbit.io/manual/pipeline/parsers
   customParsers: |
     [PARSER]
-        Name         generic-json
-        Format       json
-        Time_Key     time
-        Time_Format %Y-%m-%dT%H:%M:%S.%L%z
-        Time_Keep    On
-    # CRI-containerd Parser
+        Name                              generic-json
+        Format                            json
+        Time_Key                          time
+        Time_Format                       %Y-%m-%dT%H:%M:%S.%L%z
+        Time_Keep                         On
+
+    # Populate the log field used by the routing and parser filters.
     [PARSER]
         # https://rubular.com/r/DjPmoX5HnQMesk
-        Name cri-containerd
-        Format regex
-        Regex ^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]*) (?<log>.*)$
-        Time_Key    time
-        Time_Format %Y-%m-%dT%H:%M:%S.%L%z
+        Name                              cri-containerd
+        Format                            regex
+        Regex                             ^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]*) (?<log>.*)$
+        Time_Key                          time
+        Time_Format                       %Y-%m-%dT%H:%M:%S.%L%z
+
+    [PARSER]
+        Name                              envoy-json
+        Format                            json
+        Time_Key                          start_time
+        Time_Format                       %Y-%m-%dT%H:%M:%S.%LZ
 
 priorityClassName: system-cluster-critical
