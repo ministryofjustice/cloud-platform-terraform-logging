@@ -317,7 +317,7 @@ config:
     # Envoy Gateway logs for live, non-live, internal-live and internal-non-live environments
     [INPUT]
         Name                              tail
-        Tag                               kube.default_envoy_live_gateway
+        Tag                               kube.default_prod_envoy_gateway
         Path                              /var/log/containers/default-envoy-proxy*_envoy-gateway-system_*.log,/var/log/containers/default-*-envoy-proxy*_envoy-gateway-system_*.log
         Exclude_Path                      *.gz,*.tmp,*default-non-prod-*.log
         Parser                            cri-containerd
@@ -328,7 +328,7 @@ config:
 
     [INPUT]
         Name                              tail
-        Tag                               kube.default_envoy_non_live_gateway
+        Tag                               kube.default_non_prod_envoy_gateway
         Path                              /var/log/containers/default-non-prod-envoy-proxy*_envoy-gateway-system_*.log,/var/log/containers/default-non-prod-*-envoy-proxy*_envoy-gateway-system_*.log
         Exclude_Path                      *.gz,*.tmp
         Parser                            cri-containerd
@@ -339,7 +339,7 @@ config:
 
     [INPUT]
         Name                              tail
-        Tag                               kube.internal_live_envoy_gateway
+        Tag                               kube.internal_prod_envoy_gateway
         Path                              /var/log/containers/internal-envoy-proxy*_envoy-gateway-system_*.log
         Exclude_Path                      *.gz,*.tmp
         Parser                            cri-containerd
@@ -350,7 +350,7 @@ config:
 
     [INPUT]
         Name                              tail
-        Tag                               kube.internal_non_live_envoy_gateway
+        Tag                               kube.internal_non_prod_envoy_gateway
         Path                              /var/log/containers/internal-non-prod-envoy-proxy*_envoy-gateway-system_*.log
         Exclude_Path                      *.gz,*.tmp
         Parser                            cri-containerd
@@ -523,18 +523,18 @@ config:
         Retry_Limit                       False
 
     # Envoy access logs retain kube.* tags for shared parsing and route separately.
-    # Envoy default live and non-live gateway logs retain kube.* tags for shared parsing and route separately.
-    # Envoy internal live and non-live gateway logs retain kube.* tags for shared parsing and route separately.
+    # Envoy default prod and non-prod gateway logs retain kube.* tags for shared parsing and route separately.
+    # Envoy internal prod and non-prod gateway logs retain kube.* tags for shared parsing and route separately.
     [OUTPUT]
         Name                              opensearch
-        Alias                             envoy_gateway_es
-        Match                             kube.default_envoy_live_gateway
+        Alias                             default_prod_envoy_gateway_es
+        Match                             kube.default_prod_envoy_gateway
         Host                              ${opensearch_app_host}
         Port                              443
         Type                              _doc
         Time_Key                          @timestamp
         Current_Time_Index                On
-        Logstash_Prefix                   ${cluster}_default_live_envoy_gateway
+        Logstash_Prefix                   ${cluster}_default_envoy_gateway
         tls                               On
         Logstash_Format                   On
         Replace_Dots                      On
@@ -547,14 +547,14 @@ config:
 
     [OUTPUT]
         Name                              opensearch
-        Alias                             envoy_non_live_gateway_es
-        Match                             kube.default_envoy_non_live_gateway
+        Alias                             default_non_prod_envoy_gateway_es
+        Match                             kube.default_non_prod_envoy_gateway
         Host                              ${opensearch_app_host}
         Port                              443
         Type                              _doc
         Time_Key                          @timestamp
         Current_Time_Index                On
-        Logstash_Prefix                   ${cluster}_default_non_live_envoy_gateway
+        Logstash_Prefix                   ${cluster}_default_non_prod_envoy_gateway
         tls                               On
         Logstash_Format                   On
         Replace_Dots                      On
@@ -567,14 +567,14 @@ config:
 
     [OUTPUT]
         Name                              opensearch
-        Alias                             internal_live_envoy_gateway_es
-        Match                             kube.internal_live_envoy_gateway
+        Alias                             internal_prod_envoy_gateway_es
+        Match                             kube.internal_prod_envoy_gateway
         Host                              ${opensearch_app_host}
         Port                              443
         Type                              _doc
         Time_Key                          @timestamp
         Current_Time_Index                On
-        Logstash_Prefix                   ${cluster}_internal_live_envoy_gateway
+        Logstash_Prefix                   ${cluster}_internal_envoy_gateway
         tls                               On
         Logstash_Format                   On
         Replace_Dots                      On
@@ -587,14 +587,14 @@ config:
 
     [OUTPUT]
         Name                              opensearch
-        Alias                             internal_non_live_envoy_gateway_es
-        Match                             kube.internal_non_live_envoy_gateway
+        Alias                             internal_non_prod_envoy_gateway_es
+        Match                             kube.internal_non_prod_envoy_gateway
         Host                              ${opensearch_app_host}
         Port                              443
         Type                              _doc
         Time_Key                          @timestamp
         Current_Time_Index                On
-        Logstash_Prefix                   ${cluster}_internal_non_live_envoy_gateway
+        Logstash_Prefix                   ${cluster}_internal_non_prod_envoy_gateway
         tls                               On
         Logstash_Format                   On
         Replace_Dots                      On
